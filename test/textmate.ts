@@ -25,7 +25,7 @@ function categorize(scopes: Array<string>): string | undefined {
   if (has('comment')) return 'comment'
   if (has('string') || has('constant.character')) return 'string'
   if (has('constant.numeric')) return 'number'
-  if (has('constant.language.boolean')) return 'literal'
+  if (has('constant.language')) return 'literal'
   if (has('keyword.operator')) return 'operator'
   if (has('storage.modifier.lifetime')) return 'type'
   if (has('storage.type.self') || has('support.type') || has('entity.name.type')) return 'type'

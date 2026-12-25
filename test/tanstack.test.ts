@@ -39,55 +39,96 @@ describe('highlighter', () => {
 
 describe('tokens', () => {
   test('declarations, types and calls', () => {
-    expect(classesOf('pub fn parse(state: &mut State) -> NodeId { return run inner(state) }')).toEqual([
+    expect(classesOf('pub effect fn parse(state: &mut State) -> u32 ! ParseError { return run inner<u8>(state) }')).toEqual([
       ['pub', 'keyword'],
+      ['effect', 'keyword'],
       ['fn', 'keyword'],
       ['parse', 'function'],
       ['&', 'operator'],
       ['mut', 'keyword'],
       ['State', 'type'],
       ['->', 'operator'],
-      ['NodeId', 'type'],
+      ['u32', 'type'],
+      ['!', 'operator'],
+      ['ParseError', 'type'],
       ['return', 'keyword'],
       ['run', 'keyword'],
       ['inner', 'function'],
+      ['<', 'operator'],
+      ['u8', 'type'],
+      ['>', 'operator'],
     ])
   })
 
-  test('directives and role markers', () => {
-    expect(classesOf('@foreign(memory: "read")\nfn read(port: &Port #reader) -> ()')).toEqual([
-      ['foreign', 'function'],
-      ['"read"', 'string'],
-      ['fn', 'keyword'],
-      ['read', 'function'],
-      ['&', 'operator'],
-      ['Port', 'type'],
-      ['#', 'operator'],
-      ['reader', 'type'],
-      ['->', 'operator'],
+  test('a comparison is not a call with type arguments', () => {
+    expect(classesOf('a < b && c > (d)').map(([, className]) => className)).toEqual(['operator', 'operator', 'operator'])
+  })
+
+  test('intrinsics', () => {
+    expect(classesOf('@cast<u32>(x)')).toEqual([
+      ['cast', 'function'],
+      ['<', 'operator'],
+      ['u32', 'type'],
+      ['>', 'operator'],
     ])
   })
 
-  test('numbers, durations and comments', () => {
-    expect(classesOf('let d = 1h30m + 0xff + 1.5e3 // done')).toEqual([
-      ['let', 'keyword'],
+  test('contextual words are keywords only where the parser reads them so', () => {
+    const keywords = (code: string) =>
+      classesOf(code)
+        .filter(([, className]) => className === 'keyword')
+        .map(([text]) => text)
+    expect(keywords('test "adds" {}')).toEqual(['test'])
+    expect(keywords('test import std.testing { expectTrue }')).toEqual(['test', 'import'])
+    expect(keywords('pub owned struct Doc {}')).toEqual(['pub', 'owned', 'struct'])
+    expect(keywords('ambient interface Logger {}')).toEqual(['ambient', 'interface'])
+    expect(keywords('static for (f in Type.fields<T>()) {}')).toEqual(['static', 'for', 'in'])
+    expect(keywords('w: &mut dyn Writer')).toEqual(['mut', 'dyn'])
+    expect(keywords('move |x| x')).toEqual(['move'])
+    expect(keywords('fail .Timeout')).toEqual(['fail'])
+    expect(keywords('test = type, run: send(fail), in + move')).toEqual([])
+    expect(keywords('drop(value) once service role tuple')).toEqual([])
+  })
+
+  test('member names are never keywords, primitives or literals', () => {
+    expect(classesOf('info.type p.match(x) .default = 1 .Some 0..len')).toEqual([
+      ['type', 'property'],
+      ['match', 'function'],
+      ['default', 'property'],
       ['=', 'operator'],
-      ['1h30m', 'number'],
-      ['+', 'operator'],
-      ['0xff', 'number'],
-      ['+', 'operator'],
-      ['1.5e3', 'number'],
-      ['// done', 'comment'],
+      ['1', 'number'],
+      ['Some', 'type'],
+      ['0', 'number'],
+      ['..', 'operator'],
     ])
   })
 
-  test('text, raw, byte, character and triple-quoted literals', () => {
-    const code = 'r"a\\n" b"\\x00" "q\\"x" \'c\' """x\ny"""'
-    expect(classesOf(code).map(([, className]) => className)).toEqual(['string', 'string', 'string', 'string', 'string'])
-    expect(classesOf(code).map(([text]) => text).join(' ')).toBe(code)
+  test('numbers', () => {
+    const numbers = ["0xFFu8", "1'000", '1e-5', '2.5f', '10usize', '1.5e+3']
+    expect(classesOf(numbers.join(' '))).toEqual(numbers.map((text) => [text, 'number']))
+    expect(classesOf('0..10')).toEqual([
+      ['0', 'number'],
+      ['..', 'operator'],
+      ['10', 'number'],
+    ])
   })
 
-  test('an unclosed single-line string stops at the line break', () => {
+  test('comments', () => {
+    expect(classesOf('/// doc\n/* a\n// b */ 1 // end')).toEqual([
+      ['/// doc', 'comment'],
+      ['/* a\n// b */', 'comment'],
+      ['1', 'number'],
+      ['// end', 'comment'],
+    ])
+    expect(classesOf('/* open\nfn')).toEqual([['/* open\nfn', 'comment']])
+  })
+
+  test('string and character literals', () => {
+    const literals = ['"q\\"x"', 'u8"x"', "'c'", "'\\''", "'\\x1b'", "'\"'"]
+    expect(classesOf(literals.join(' '))).toEqual(literals.map((text) => [text, 'string']))
+  })
+
+  test('an unclosed string stops at the line break', () => {
     expect(classesOf('"open\nfn f')).toEqual([
       ['"open', 'string'],
       ['fn', 'keyword'],
@@ -95,44 +136,37 @@ describe('tokens', () => {
     ])
   })
 
+  test('a megabyte string is one token', () => {
+    const literal = `"${'\\x00'.repeat(250_000)}"`
+    expect(tokenize(literal)).toEqual([{ start: 0, end: literal.length, className: 'string' }])
+  })
+
   test('lifetimes are not character literals', () => {
-    expect(classesOf("fn f<'a>(x: &'a u8) -> bool { return true }")).toEqual([
+    expect(classesOf("fn f<'a>(x: str<'a>, y: &'a u8)")).toEqual([
       ['fn', 'keyword'],
       ['f', 'function'],
+      ['<', 'operator'],
+      ["'a", 'type'],
+      ['>', 'operator'],
+      ['str', 'type'],
       ['<', 'operator'],
       ["'a", 'type'],
       ['>', 'operator'],
       ['&', 'operator'],
       ["'a", 'type'],
       ['u8', 'type'],
-      ['->', 'operator'],
-      ['bool', 'type'],
-      ['return', 'keyword'],
-      ['true', 'literal'],
-    ])
-  })
-
-  test('keywords match only whole identifiers', () => {
-    expect(classesOf('letter matcher services')).toEqual([])
-  })
-
-  test('members and applied types', () => {
-    expect(classesOf('value.field Vector<T>.make()')).toEqual([
-      ['field', 'property'],
-      ['Vector', 'type'],
-      ['<', 'operator'],
-      ['T', 'type'],
-      ['>', 'operator'],
-      ['make', 'function'],
     ])
   })
 
   test('import paths stay plain, like the TextMate grammar', () => {
-    expect(classesOf('import silk.type as Types {Vector}')).toEqual([
+    expect(classesOf('import std.fs.type as types { Vec }\nimport c "lib.h" as lib')).toEqual([
       ['import', 'keyword'],
       ['as', 'keyword'],
-      ['Types', 'type'],
-      ['Vector', 'type'],
+      ['Vec', 'type'],
+      ['import', 'keyword'],
+      ['c', 'keyword'],
+      ['"lib.h"', 'string'],
+      ['as', 'keyword'],
     ])
   })
 })

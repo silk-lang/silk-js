@@ -3,9 +3,9 @@
  *
  * TanStack Highlight does not read TextMate or tree-sitter grammars: a language is a tokenizer that
  * returns non-overlapping source ranges. This one is a single left-to-right scan that follows the
- * native lexer (`compiler/src/lexer` in silk-lang/silk) and assigns the same categories as the
- * TextMate grammar used by VS Code and Shiki. `test/agreement.test.ts` checks the two against
- * each other.
+ * compiler's lexer (`lexSilkUnitForBuild` in silk-lang/silk's `compiler/src/lang/token_stream.silk`)
+ * and assigns the same categories as the TextMate grammar used by VS Code and Shiki.
+ * `test/agreement.test.ts` checks the two against each other.
  *
  * ```ts
  * import { createHighlighter } from '@tanstack/highlight/core'
@@ -16,61 +16,70 @@
  */
 import type { HighlightTokenClass, LanguageDefinition, TokenRange } from '@tanstack/highlight/core'
 
-/** The closed keyword vocabulary of the native lexer, minus `true` and `false`. */
+/** Words that are keywords wherever they appear, except as a member name after `.`. */
 export const KEYWORDS: ReadonlySet<string> = new Set([
-  'as', 'break', 'compileError', 'const', 'continue', 'drop', 'effect', 'else', 'enum', 'export',
-  'extern', 'fail', 'fn', 'for', 'if', 'impl', 'import', 'interface', 'let', 'match', 'move', 'mut',
-  'once', 'param', 'pub', 'return', 'role', 'run', 'service', 'static', 'struct', 'tuple', 'type',
-  'union', 'unsafe', 'while',
+  'as', 'break', 'case', 'const', 'continue', 'default', 'do', 'else', 'enum', 'export', 'extern',
+  'fn', 'for', 'goto', 'if', 'impl', 'import', 'inline', 'let', 'match', 'mut', 'pub', 'register',
+  'restrict', 'return', 'sizeof', 'static', 'struct', 'switch', 'try', 'typedef', 'typeof', 'union',
+  'unsafe', 'var', 'volatile', 'while',
 ])
 
-const PRIMITIVES: ReadonlySet<string> = new Set([
-  'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'isize', 'usize', 'f32', 'f64', 'bool',
-  'char', 'string', 'never',
+const beforeWord = /[ \t]+[A-Za-z_]/y
+const beforeWordOrClosure = /[ \t]+[A-Za-z_|]/y
+const beforeOperand = /[ \t]+[A-Za-z_.(]/y
+
+/** Words that are ordinary names unless the text after them matches, as the parser decides. */
+export const CONTEXTUAL_KEYWORDS: ReadonlyMap<string, RegExp> = new Map([
+  ['ambient', beforeWord],
+  ['dyn', beforeWord],
+  ['effect', /[ \t]+(?:fn\b|\{|!|\?|->|\|)/y],
+  ['fail', beforeOperand],
+  ['in', beforeWord],
+  ['interface', beforeWord],
+  ['move', beforeWordOrClosure],
+  ['owned', beforeWordOrClosure],
+  ['run', beforeOperand],
+  ['send', beforeWord],
+  ['suspend', beforeWord],
+  ['test', /[ \t]+(?:"|import\b)/y],
+  ['type', beforeWord],
 ])
 
-const DECLARATION_KEYWORDS: ReadonlySet<string> = new Set([
-  'struct', 'tuple', 'enum', 'union', 'type', 'service', 'interface', 'role',
-])
+const LITERALS: ReadonlySet<string> = new Set(['true', 'false', 'nullptr'])
+
+const primitive =
+  /^(?:void|bool|char|short|int|long|float|double|signed|unsigned|usize|isize|str|never|Self|[iuf][0-9]+)$/
+
+const DECLARATION_KEYWORDS: ReadonlySet<string> = new Set(['struct', 'enum', 'union', 'type', 'interface'])
 
 const whitespace = /\s+/y
+const comment = /\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)/y
 const identifier = /[A-Za-z_][A-Za-z0-9_]*/y
-// Character literals use the escaped-body policy; an unclosed apostrophe is a lifetime.
-const character = /'(?:\\(?:u\{[0-9A-Fa-f]*\}|x[0-9A-Fa-f]{2}|[^\n])|[^'\\\n])'/y
-const lifetime = /'[A-Za-z_][A-Za-z0-9_]*/y
-// A numeric token immediately followed by letters is one token (a duration or an invalid one).
-const number = /(?:0[xXoObB][0-9A-Fa-f_]*|[0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?)[A-Za-z0-9_]*/y
-const operator = /\|>|->|=>|==|!=|<=|>=|&&|\|\||\.\.\.?|[-+*/%=<>!?&|^~]/y
-const callFollows = /\s*\(/y
-
-function isIdentifierCharacter(code: string, index: number): boolean {
-  return index >= 0 && index < code.length && /[A-Za-z0-9_]/.test(code[index]!)
-}
+const stringStart = /(?:u8|[LuU])?"/y
+// An apostrophe and a name with no closing apostrophe is a lifetime.
+const character = /'[A-Za-z_][A-Za-z0-9_]*'|(?:(?:u8|[LuU])'|'(?![A-Za-z_]))(?:\\[^\n]|[^'\\\n])+'/y
+const lifetime = /'[A-Za-z_][A-Za-z0-9_]*(?!['A-Za-z0-9_])/y
+// A C preprocessing number: digits, separators, exponents and suffixes, up to a `..` range.
+const number = /\.?[0-9](?:[eEpP][+-]|'[A-Za-z0-9_]|\.(?!\.)|[A-Za-z0-9_])*/y
+const operator = /<<=|>>=|\.\.\.?|\|>|->|=>|\+\+|--|<<|>>|&&|\|\||[-+*/%&|^=!<>]=|[-+*/%=<>!?&|^~]/y
+// A call may carry type arguments, which touch the name: `parse<u32>(text)`.
+const callFollows = /[ \t]*\(|<[^()=;{}"\n]*>\(/y
+const importPath = /[ \t]+(?:(c)(?=[ \t]*")|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)/y
 
 function match(pattern: RegExp, code: string, at: number): number {
   pattern.lastIndex = at
   return pattern.test(code) ? pattern.lastIndex : -1
 }
 
-// Returns the end of a quoted literal whose body starts at `at`. Single-quote-width literals stop
-// at a line break, as the lexer does; triple-quoted ones run to the closing delimiter.
-function stringEnd(code: string, at: number, triple: boolean, raw: boolean): number {
+// Returns the end of a string whose opening quote ends at `at`. It stops at a line break, as the
+// lexer does. A loop, because a repeated group overflows on the megabyte strings in data tables.
+function stringEnd(code: string, at: number): number {
   let index = at
-  while (index < code.length) {
-    const character = code[index]
-    if (!raw && character === '\\') {
-      index += 2
-      continue
-    }
-    if (triple) {
-      if (code.startsWith('"""', index)) return index + 3
-    } else {
-      if (character === '"') return index + 1
-      if (character === '\n') return index
-    }
-    index += 1
+  while (index < code.length && code[index] !== '\n') {
+    if (code[index] === '"') return index + 1
+    index += code[index] === '\\' && code[index + 1] !== '\n' ? 2 : 1
   }
-  return code.length
+  return Math.min(index, code.length)
 }
 
 /** Tokenizes Silk source into TanStack Highlight ranges. Gaps stay plain text. */
@@ -79,127 +88,94 @@ export function tokenize(code: string): Array<TokenRange> {
   const push = (start: number, end: number, className: HighlightTokenClass) => {
     if (end > start) ranges.push({ start, end, className })
   }
+  const literals: Array<[RegExp, HighlightTokenClass]> = [
+    [character, 'string'],
+    [lifetime, 'type'],
+    [number, 'number'],
+  ]
   let previousWord = ''
-  let previousPunctuation = ''
-  // The dotted module path after `import` stays plain, keyword-spelled segments included.
-  let importPath = false
+  let afterDot = false
   let at = 0
 
-  while (at < code.length) {
+  scan: while (at < code.length) {
     const spaced = match(whitespace, code, at)
     if (spaced >= 0) {
-      if (code.slice(at, spaced).includes('\n')) importPath = false
       at = spaced
       continue
     }
-
-    if (code.startsWith('//', at)) {
-      let end = code.indexOf('\n', at)
-      if (end < 0) end = code.length
-      push(at, end, 'comment')
-      at = end
+    const commented = match(comment, code, at)
+    if (commented >= 0) {
+      push(at, commented, 'comment')
+      at = commented
       continue
     }
 
-    // `r` and `b` modifiers must touch the quote and must not end a longer identifier.
-    const modifier = code[at]
-    if ((modifier === 'r' || modifier === 'b') && code[at + 1] === '"' && !isIdentifierCharacter(code, at - 1)) {
-      const triple = code.startsWith('"""', at + 1)
-      const end = stringEnd(code, at + (triple ? 4 : 2), triple, modifier === 'r')
+    const declares = previousWord
+    const member = afterDot
+    previousWord = ''
+    afterDot = false
+
+    const opened = match(stringStart, code, at)
+    if (opened >= 0) {
+      const end = stringEnd(code, opened)
       push(at, end, 'string')
       at = end
-      previousWord = ''
-      previousPunctuation = ''
       continue
     }
-    if (code[at] === '"') {
-      const triple = code.startsWith('"""', at)
-      const end = stringEnd(code, at + (triple ? 3 : 1), triple, false)
-      push(at, end, 'string')
+    for (const [pattern, className] of literals) {
+      const end = match(pattern, code, at)
+      if (end < 0) continue
+      push(at, end, className)
       at = end
-      previousWord = ''
-      previousPunctuation = ''
-      continue
+      continue scan
     }
 
-    if (code[at] === "'") {
-      let end = match(character, code, at)
-      if (end >= 0) {
-        push(at, end, 'string')
-      } else {
-        end = match(lifetime, code, at)
-        if (end < 0) end = at + 1
-        else push(at, end, 'type')
-      }
-      at = end
-      previousWord = ''
-      previousPunctuation = ''
-      continue
-    }
-
-    if (/[0-9]/.test(code[at]!)) {
-      const end = match(number, code, at)
-      push(at, end, 'number')
-      at = end
-      previousWord = ''
-      previousPunctuation = ''
-      continue
-    }
-
-    // A directive's `@` stays plain and its name reads as a function; a role marker's `#` is an
-    // operator and its role a type.
-    if (code[at] === '@' || code[at] === '#') {
-      const nameEnd = match(identifier, code, at + 1)
-      if (nameEnd >= 0) {
-        if (code[at] === '#') push(at, at + 1, 'operator')
-        push(at + 1, nameEnd, code[at] === '@' ? 'function' : 'type')
-      }
-      at = nameEnd >= 0 ? nameEnd : at + 1
-      previousWord = ''
-      previousPunctuation = ''
+    // The `@` of `@cast` stays plain and its name reads as a function.
+    if (code[at] === '@') {
+      const end = match(identifier, code, at + 1)
+      push(at + 1, end, 'function')
+      at = end >= 0 ? end : at + 1
       continue
     }
 
     const wordEnd = match(identifier, code, at)
     if (wordEnd >= 0) {
       const word = code.slice(at, wordEnd)
+      const contextual = CONTEXTUAL_KEYWORDS.get(word)
+      const keyword = KEYWORDS.has(word) || (contextual !== undefined && match(contextual, code, wordEnd) >= 0)
       let className: HighlightTokenClass | undefined
-      if (importPath && (previousWord === 'import' || previousPunctuation === '.')) {
-        previousWord = word
-        previousPunctuation = ''
-        at = wordEnd
-        continue
-      }
-      importPath = word === 'import'
-      // A name after `fn` is the function's, even when it is spelled `drop` or `string`.
-      if (previousWord === 'fn') className = 'function'
-      else if (KEYWORDS.has(word)) className = 'keyword'
-      else if (word === 'true' || word === 'false') className = 'literal'
-      else if (PRIMITIVES.has(word) || word === 'Self') className = 'type'
-      else if (DECLARATION_KEYWORDS.has(previousWord)) className = 'type'
-      else if (/^[A-Z]/.test(word)) className = 'type'
+      // A name after `fn` is the function's, even when it is spelled `drop` or `run`.
+      if (declares === 'fn') className = 'function'
+      else if (!member && keyword) className = 'keyword'
+      else if (!member && LITERALS.has(word)) className = 'literal'
+      else if (!member && primitive.test(word)) className = 'type'
+      else if (DECLARATION_KEYWORDS.has(declares) || /^[A-Z]/.test(word)) className = 'type'
       else if (match(callFollows, code, wordEnd) >= 0) className = 'function'
-      else if (previousPunctuation === '.') className = 'property'
+      else if (member) className = 'property'
       if (className) push(at, wordEnd, className)
-      previousWord = word
-      previousPunctuation = ''
+      if (className === 'keyword') previousWord = word
       at = wordEnd
+      // The dotted module path after `import` stays plain, keyword-spelled segments included.
+      if (previousWord === 'import') {
+        importPath.lastIndex = at
+        const path = importPath.exec(code)
+        if (path) {
+          at = importPath.lastIndex
+          if (path[1]) push(at - 1, at, 'keyword')
+        }
+      }
       continue
     }
 
     const operatorEnd = match(operator, code, at)
     if (operatorEnd >= 0) {
       push(at, operatorEnd, 'operator')
-      previousWord = ''
-      previousPunctuation = ''
       at = operatorEnd
       continue
     }
 
     // Brackets and separators stay plain text.
-    if (code[at] !== '.') importPath = false
-    previousPunctuation = code[at]!
-    previousWord = ''
+    afterDot = code[at] === '.'
     at += 1
   }
   return ranges
