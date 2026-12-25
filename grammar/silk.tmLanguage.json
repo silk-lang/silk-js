@@ -9,8 +9,9 @@
     { "include": "#characters" },
     { "include": "#lifetimes" },
     { "include": "#numbers" },
+    { "include": "#members" },
     { "include": "#imports" },
-    { "include": "#directives" },
+    { "include": "#builtins" },
     { "include": "#declarations" },
     { "include": "#keywords" },
     { "include": "#types" },
@@ -20,7 +21,7 @@
   ],
   "repository": {
     "comments": {
-      "comment": "Line comments only; //! documents the module and exactly /// documents the next declaration.",
+      "comment": "//! documents the module and exactly /// documents the next declaration. Block comments do not nest.",
       "patterns": [
         {
           "name": "comment.line.documentation.module.silk",
@@ -36,141 +37,123 @@
           "name": "comment.line.double-slash.silk",
           "match": "(//).*$",
           "captures": { "1": { "name": "punctuation.definition.comment.silk" } }
+        },
+        {
+          "name": "comment.block.silk",
+          "begin": "/\\*",
+          "beginCaptures": { "0": { "name": "punctuation.definition.comment.begin.silk" } },
+          "end": "\\*/",
+          "endCaptures": { "0": { "name": "punctuation.definition.comment.end.silk" } }
         }
       ]
     },
     "strings": {
-      "comment": "Text, raw text (r), and byte (b) literals. Single-quote-width literals stop at a line break; triple-quoted literals span lines.",
-      "patterns": [
-        {
-          "name": "string.quoted.triple.raw.silk",
-          "begin": "\\b(r)(\"\"\")",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.silk" },
-            "2": { "name": "punctuation.definition.string.begin.silk" }
-          },
-          "end": "\"\"\"",
-          "endCaptures": { "0": { "name": "punctuation.definition.string.end.silk" } }
-        },
-        {
-          "name": "string.quoted.double.raw.silk",
-          "begin": "\\b(r)(\")",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.silk" },
-            "2": { "name": "punctuation.definition.string.begin.silk" }
-          },
-          "end": "(\")|$",
-          "endCaptures": { "1": { "name": "punctuation.definition.string.end.silk" } }
-        },
-        {
-          "name": "string.quoted.triple.bytes.silk",
-          "begin": "\\b(b)(\"\"\")",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.silk" },
-            "2": { "name": "punctuation.definition.string.begin.silk" }
-          },
-          "end": "\"\"\"",
-          "endCaptures": { "0": { "name": "punctuation.definition.string.end.silk" } },
-          "patterns": [{ "include": "#escapes" }]
-        },
-        {
-          "name": "string.quoted.double.bytes.silk",
-          "begin": "\\b(b)(\")",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.silk" },
-            "2": { "name": "punctuation.definition.string.begin.silk" }
-          },
-          "end": "(\")|$",
-          "endCaptures": { "1": { "name": "punctuation.definition.string.end.silk" } },
-          "patterns": [{ "include": "#escapes" }]
-        },
-        {
-          "name": "string.quoted.triple.silk",
-          "begin": "\"\"\"",
-          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.silk" } },
-          "end": "\"\"\"",
-          "endCaptures": { "0": { "name": "punctuation.definition.string.end.silk" } },
-          "patterns": [{ "include": "#escapes" }]
-        },
-        {
-          "name": "string.quoted.double.silk",
-          "begin": "\"",
-          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.silk" } },
-          "end": "(\")|$",
-          "endCaptures": { "1": { "name": "punctuation.definition.string.end.silk" } },
-          "patterns": [{ "include": "#escapes" }]
-        }
-      ]
+      "comment": "A string may carry a C encoding prefix and stops at a line break.",
+      "name": "string.quoted.double.silk",
+      "begin": "(\\b(?:u8|[LuU]))?(\")",
+      "beginCaptures": {
+        "1": { "name": "storage.type.string.silk" },
+        "2": { "name": "punctuation.definition.string.begin.silk" }
+      },
+      "end": "(\")|$",
+      "endCaptures": { "1": { "name": "punctuation.definition.string.end.silk" } },
+      "patterns": [{ "include": "#escapes" }]
     },
     "escapes": {
       "name": "constant.character.escape.silk",
-      "match": "\\\\(?:u\\{[0-9A-Fa-f]*\\}|x[0-9A-Fa-f]{2}|.)"
+      "match": "\\\\(?:u\\{[0-9A-Fa-f]*\\}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|x[0-9A-Fa-f]+|[0-7]{1,3}|.)"
     },
     "characters": {
       "name": "constant.character.silk",
-      "match": "'(?:\\\\(?:u\\{[0-9A-Fa-f]*\\}|x[0-9A-Fa-f]{2}|.)|[^'\\\\\\n])'",
+      "match": "'[A-Za-z_][A-Za-z0-9_]*'|(?:\\b(?:u8|[LuU])'|'(?![A-Za-z_]))(?:\\\\.|[^'\\\\\\n])+'",
       "captures": { "0": { "patterns": [{ "include": "#escapes" }] } }
     },
     "lifetimes": {
-      "comment": "An apostrophe and identifier not closed by another apostrophe, as the lexer decides.",
-      "match": "(')([A-Za-z_][A-Za-z0-9_]*+)(?!['\\\\])",
+      "comment": "An apostrophe and a name with no closing apostrophe.",
+      "name": "storage.modifier.lifetime.silk",
+      "match": "(')([A-Za-z_][A-Za-z0-9_]*+)(?!')",
       "captures": {
         "1": { "name": "punctuation.definition.lifetime.silk" },
         "2": { "name": "entity.name.type.lifetime.silk" }
-      },
-      "name": "storage.modifier.lifetime.silk"
+      }
     },
     "numbers": {
+      "comment": "C preprocessing numbers with digit separators, exponents and type suffixes, up to a `..` range.",
       "patterns": [
         {
-          "comment": "A duration is a sequence of number-unit components, such as 1h30m or 250ms.",
-          "name": "constant.numeric.duration.silk",
-          "match": "\\b(?:[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:ms|us|ns|w|d|h|m|s))+\\b"
+          "name": "constant.numeric.hex.silk",
+          "match": "\\b0[xX](?:[pP][+-]|'[A-Za-z0-9_]|\\.(?!\\.)|[A-Za-z0-9_])*"
         },
-        { "name": "constant.numeric.hex.silk", "match": "\\b0[xX][0-9A-Fa-f_]+\\b" },
-        { "name": "constant.numeric.octal.silk", "match": "\\b0[oO][0-7_]+\\b" },
-        { "name": "constant.numeric.binary.silk", "match": "\\b0[bB][01_]+\\b" },
         {
-          "name": "constant.numeric.float.silk",
-          "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*(?:[eE][+-]?[0-9][0-9_]*)?|[eE][+-]?[0-9][0-9_]*)\\b"
+          "name": "constant.numeric.binary.silk",
+          "match": "\\b0[bB](?:'[A-Za-z0-9_]|[A-Za-z0-9_])*"
         },
-        { "name": "constant.numeric.integer.silk", "match": "\\b[0-9][0-9_]*\\b" }
+        {
+          "name": "constant.numeric.decimal.silk",
+          "match": "(?:\\.|\\b)[0-9](?:[eEpP][+-]|'[A-Za-z0-9_]|\\.(?!\\.)|[A-Za-z0-9_])*"
+        }
+      ]
+    },
+    "members": {
+      "comment": "No word is a keyword or a primitive type after a dot. A capitalized member is a type or an enum variant.",
+      "patterns": [
+        {
+          "match": "(?<!\\.)(\\.)[ \\t]*([A-Z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "punctuation.accessor.dot.silk" },
+            "2": { "name": "entity.name.type.silk" }
+          }
+        },
+        {
+          "match": "(?<!\\.)(\\.)[ \\t]*([A-Za-z_][A-Za-z0-9_]*+)(?=[ \\t]*\\(|<[^()=;{}\"\\n]*>\\()",
+          "captures": {
+            "1": { "name": "punctuation.accessor.dot.silk" },
+            "2": { "name": "entity.name.function.call.silk" }
+          }
+        },
+        {
+          "match": "(?<!\\.)(\\.)[ \\t]*([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "punctuation.accessor.dot.silk" },
+            "2": { "name": "variable.other.property.silk" }
+          }
+        }
       ]
     },
     "imports": {
-      "match": "\\b(import)[ \\t]+([A-Za-z_][A-Za-z0-9_]*(?:[ \\t]*\\.[ \\t]*[A-Za-z_][A-Za-z0-9_]*)*)",
-      "captures": {
-        "1": { "name": "keyword.other.import.silk" },
-        "2": {
-          "name": "meta.path.import.silk",
-          "patterns": [
-            { "name": "punctuation.accessor.dot.silk", "match": "\\." }
-          ]
-        }
-      }
-    },
-    "directives": {
-      "comment": "`@name` or `@name(...)` before a declaration or a foreign function type, and the `#Role` marker on a reference type.",
       "patterns": [
         {
-          "match": "(@)([A-Za-z_][A-Za-z0-9_]*)",
+          "comment": "import c \"header.h\"",
+          "match": "\\b(import)[ \\t]+(c)(?=[ \\t]*\")",
           "captures": {
-            "1": { "name": "punctuation.definition.annotation.silk" },
-            "2": { "name": "entity.name.function.decorator.silk" }
+            "1": { "name": "keyword.other.import.silk" },
+            "2": { "name": "keyword.other.import.silk" }
           }
         },
         {
-          "match": "(#)([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(import)[ \\t]+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)",
           "captures": {
-            "1": { "name": "keyword.operator.role.silk" },
-            "2": { "name": "entity.name.type.role.silk" }
+            "1": { "name": "keyword.other.import.silk" },
+            "2": {
+              "name": "meta.path.import.silk",
+              "patterns": [{ "name": "punctuation.accessor.dot.silk", "match": "\\." }]
+            }
           }
         }
       ]
+    },
+    "builtins": {
+      "comment": "Compiler functions, such as `@cast<u32>(x)`.",
+      "match": "(@)([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "punctuation.definition.builtin.silk" },
+        "2": { "name": "entity.name.function.builtin.silk" }
+      }
     },
     "declarations": {
       "patterns": [
         {
+          "comment": "Any word can name a function, including `drop` and `run`.",
           "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "storage.type.function.silk" },
@@ -178,7 +161,7 @@
           }
         },
         {
-          "match": "\\b(struct|tuple|enum|union|type|service|interface|role)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(struct|enum|union|type|interface)[ \\t]+(?!(?:const|mut|fn|struct|enum|union|static|extern|unsafe|volatile|typeof|void|bool|char|short|int|long|float|double|signed|unsigned|usize|isize|str|never|Self|[iuf][0-9]+)\\b)([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "storage.type.$1.silk" },
             "2": { "name": "entity.name.type.silk" }
@@ -187,23 +170,38 @@
       ]
     },
     "keywords": {
-      "comment": "The keyword set of the native lexer (compiler/src/lexer/Lexer.silk).",
+      "comment": "The second group holds words that are ordinary names unless the text after them matches, as the parser decides.",
       "patterns": [
         {
           "name": "keyword.control.silk",
-          "match": "\\b(?:if|else|while|for|match|break|continue|return|fail)\\b"
+          "match": "\\b(?:if|else|while|for|do|match|switch|case|default|break|continue|return|goto|try)\\b"
         },
         {
           "name": "storage.type.silk",
-          "match": "\\b(?:fn|struct|tuple|enum|union|type|service|interface|role|impl|let|const|param)\\b"
+          "match": "\\b(?:fn|struct|enum|union|impl|let|var|const|typedef)\\b"
         },
         {
           "name": "storage.modifier.silk",
-          "match": "\\b(?:pub|static|extern|export|unsafe|effect|mut|once|move)\\b"
+          "match": "\\b(?:pub|static|extern|export|unsafe|mut|inline|register|restrict|volatile)\\b"
         },
         { "name": "keyword.other.import.silk", "match": "\\b(?:import|as)\\b" },
-        { "name": "keyword.other.silk", "match": "\\b(?:run|drop|compileError)\\b" },
+        { "name": "keyword.other.silk", "match": "\\b(?:sizeof|typeof)\\b" },
+        { "name": "keyword.control.silk", "match": "\\bfail\\b(?=[ \\t]+[A-Za-z_.(])" },
+        { "name": "keyword.other.run.silk", "match": "\\brun\\b(?=[ \\t]+[A-Za-z_.(])" },
+        { "name": "keyword.other.test.silk", "match": "\\btest\\b(?=[ \\t]+(?:\"|import\\b))" },
+        { "name": "keyword.other.silk", "match": "\\bin\\b(?=[ \\t]+[A-Za-z_])" },
+        { "name": "storage.type.silk", "match": "\\b(?:interface|type)\\b(?=[ \\t]+[A-Za-z_])" },
+        {
+          "name": "storage.modifier.silk",
+          "match": "\\b(?:ambient|dyn|send|suspend)\\b(?=[ \\t]+[A-Za-z_])"
+        },
+        { "name": "storage.modifier.silk", "match": "\\b(?:move|owned)\\b(?=[ \\t]+[A-Za-z_|])" },
+        {
+          "name": "storage.modifier.effect.silk",
+          "match": "\\beffect\\b(?=[ \\t]+(?:fn\\b|\\{|!|\\?|->|\\|))"
+        },
         { "name": "constant.language.boolean.silk", "match": "\\b(?:true|false)\\b" },
+        { "name": "constant.language.null.silk", "match": "\\bnullptr\\b" },
         { "name": "variable.language.self.silk", "match": "\\bself\\b" }
       ]
     },
@@ -212,20 +210,24 @@
         { "name": "storage.type.self.silk", "match": "\\bSelf\\b" },
         {
           "name": "support.type.primitive.silk",
-          "match": "\\b(?:i8|i16|i32|i64|u8|u16|u32|u64|isize|usize|f32|f64|bool|char|string|never)\\b"
+          "match": "\\b(?:void|bool|char|short|int|long|float|double|signed|unsigned|usize|isize|str|never|[iuf][0-9]+)\\b"
         },
         { "name": "entity.name.type.silk", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" }
       ]
     },
     "calls": {
-      "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "comment": "A call may carry type arguments, which touch the name.",
+      "match": "\\b([a-z_][A-Za-z0-9_]*+)(?=[ \\t]*\\(|<[^()=;{}\"\\n]*>\\()",
       "captures": { "1": { "name": "entity.name.function.call.silk" } }
     },
     "operators": {
       "patterns": [
+        { "name": "keyword.operator.range.silk", "match": "\\.\\.\\.?" },
         { "name": "keyword.operator.arrow.silk", "match": "->|=>" },
         { "name": "keyword.operator.pipeline.silk", "match": "\\|>" },
-        { "name": "keyword.operator.range.silk", "match": "\\.\\.[.=]?" },
+        { "name": "keyword.operator.assignment.compound.silk", "match": "(?:<<|>>|[-+*/%&|^])=" },
+        { "name": "keyword.operator.bitwise.shift.silk", "match": "<<|>>" },
+        { "name": "keyword.operator.increment.silk", "match": "\\+\\+|--" },
         { "name": "keyword.operator.comparison.silk", "match": "==|!=|<=|>=" },
         { "name": "keyword.operator.logical.silk", "match": "&&|\\|\\|" },
         { "name": "keyword.operator.assignment.silk", "match": "=" },
