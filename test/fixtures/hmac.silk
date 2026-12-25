@@ -1,389 +1,87 @@
-//! Portable HMAC authentication with SHA-256 and SHA-384.
-//!
-//! # When to use
-//! Use [`HmacSha256`] or [`HmacSha384`] when a protocol requires a keyed authentication tag.
-//! Use `silk.hkdf` to derive keys from secret input material.
-//!
-//! # Details
-//! Each actor supports `make`, incremental `update`, consuming `finish`, and one-shot
-//! `authenticate`. Inputs are borrowed. States use fixed storage and allocate no memory.
-//!
-//! # Gotchas
-//! These actors compute tags but do not verify them or provide constant-time comparison.
-//! Secret state is not guaranteed to be erased. The SHA input limit includes the initial key pad.
+// RFC 2104 HMAC with fixed-size, copyable pre-keyed hash state.
+import std.crypto.digest { Algorithm, Digest, Hasher, equal }
+test import std.testing { expectEqual, expectFalse, expectTrue }
 
-import silk.sha2 {Sha256, Sha384}
-import silk.u8
-import silk.usize
-
-/// An incremental HMAC-SHA-256 state that returns a 32-byte authentication tag.
-///
-/// # Details
-///
-/// The state owns fixed storage. `finish` consumes the state. Secret state is not guaranteed to be erased.
-pub struct HmacSha256 {
-  inner: Sha256
-  outer: Sha256
+pub struct Hmac {
+  inner: Hasher,
+  outer: Hasher,
 }
 
-impl HmacSha256 {
-  /// Creates an HMAC-SHA-256 state from a borrowed key. An empty key is valid.
-  ///
-  /// # Details
-  ///
-  /// Keys longer than 64 bytes are hashed before use. The state does not retain the input borrow.
-  ///
-  /// # Gotchas
-  ///
-  /// If the key exceeds the SHA-256 64-bit bit-length domain, the program traps.
-  pub fn make(key: &[u8]) -> HmacSha256 {
-    let mut pad: [u8; 64] = [
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-    ]
-    let mut index = usize.ZERO
-    if key.length > 64 {
-      let digest = Sha256.hash(key)
-      while index < 32 {
-        pad[index] = digest[index]
-        index = index + usize.ONE
-      }
+impl Hmac {
+  /// Normalize a long key once, then prime both hash states.
+  pub fn new(algorithm: Algorithm, key: &[u8]) -> Self {
+    var block = algorithm.blockLength()
+    var pad: [144]u8 = {}
+    if (key.len > block) {
+      var digest = Hasher.hash(algorithm, key)
+      var bytes = digest.asBytes()
+      for (var i: usize = 0; i < bytes.len; i++) pad[i] = bytes[i]
     } else {
-      while index < key.length {
-        pad[index] = key[index]
-        index = index + usize.ONE
-      }
+      for (var i: usize = 0; i < key.len; i++) pad[i] = key[i]
     }
-    index = usize.ZERO
-    while index < 64 {
-      pad[index] = u8.bitXor(pad[index], 0x36)
-      index = index + usize.ONE
-    }
-    let mut inner = Sha256.make()
-    inner.update(&pad)
-    index = usize.ZERO
-    while index < 64 {
-      // Replace the inner pad with the outer pad: 0x36 XOR 0x5C = 0x6A.
-      pad[index] = u8.bitXor(pad[index], 0x6A)
-      index = index + usize.ONE
-    }
-    let mut outer = Sha256.make()
-    outer.update(&pad)
-    return HmacSha256 {inner: move inner, outer: move outer}
+    var value: Self = { Hasher.new(algorithm), Hasher.new(algorithm) }
+    for (var i: usize = 0; i < block; i++) pad[i] ^= 0x36
+    value.inner.update(pad[..block])
+    for (var i: usize = 0; i < block; i++) pad[i] ^= 0x36 ^ 0x5C
+    value.outer.update(pad[..block])
+    return value
   }
-  /// Adds borrowed bytes to the HMAC-SHA-256 message in order. An empty update has no effect.
-  ///
-  /// # Details
-  ///
-  /// Any segmentation of the same message produces the same tag.
-  ///
-  /// # Gotchas
-  ///
-  /// If the message plus the 64-byte key pad exceeds the 64-bit bit-length domain, the program traps.
-  pub fn update(self: &mut Self, bytes: &[u8]) -> () {
-    return Sha256.update(&mut self.inner, bytes)
+
+  pub fn update(self: &mut Self, message: &[u8]) {
+    self.inner.update(message)
   }
-  /// Consumes the HMAC-SHA-256 state and returns its complete 32-byte authentication tag.
-  pub fn finish(self: Self) -> [u8; 32] {
-    let inner = move self.inner
-    let mut outer = move self.outer
-    let digest = inner.finish()
-    outer.update(&digest)
+
+  pub fn finish(self: &Self) -> Digest {
+    var inner = self.inner.finish()
+    var outer = self.outer
+    outer.update(inner.asBytes())
     return outer.finish()
   }
-  /// Returns the complete 32-byte HMAC-SHA-256 tag for a borrowed key and message.
-  ///
-  /// # Details
-  ///
-  /// Empty keys and messages are valid. This operation computes a tag; it does not verify a received tag.
-  ///
-  /// # Gotchas
-  ///
-  /// If the key exceeds the 64-bit bit-length domain, the program traps.
-  /// If the message plus the 64-byte key pad exceeds that domain, the program traps.
-  pub fn authenticate(key: &[u8], message: &[u8]) -> [u8; 32] {
-    let mut state = HmacSha256.make(key)
+
+  pub fn authenticate(algorithm: Algorithm, key: &[u8], message: &[u8]) -> Digest {
+    var state = Hmac.new(algorithm, key)
     state.update(message)
     return state.finish()
   }
+
+  /// Accepts only the complete binary tag, never a truncated prefix.
+  pub fn verify(algorithm: Algorithm, key: &[u8], message: &[u8], tag: &[u8]) -> bool {
+    var expected = Hmac.authenticate(algorithm, key, message)
+    return equal(expected.asBytes(), tag)
+  }
 }
 
-/// An incremental HMAC-SHA-384 state that returns a 48-byte authentication tag.
-///
-/// # Details
-///
-/// The state owns fixed storage. `finish` consumes the state. Secret state is not guaranteed to be erased.
-pub struct HmacSha384 {
-  inner: Sha384
-  outer: Sha384
+test "std.crypto.hmac RFC 4231 cases 1 and 6" {
+  var shortKey: [20]u8 = {}
+  for (var i: usize = 0; i < 20; i++) shortKey[i] = 0x0B
+  var expected: [32]u8 = {
+    0xb0, 0x34, 0x4c, 0x61, 0xd8, 0xdb, 0x38, 0x53, 0x5c, 0xa8, 0xaf, 0xce, 0xaf, 0x0b, 0xf1, 0x2b,
+    0x88, 0x1d, 0xc2, 0x00, 0xc9, 0x83, 0x3d, 0xa7, 0x26, 0xe9, 0x37, 0x6c, 0x2e, 0x32, 0xcf, 0xf7,
+  }
+  expectTrue(Hmac.verify(.Sha256, shortKey[..], "Hi There", expected[..]))
+  expectFalse(Hmac.verify(.Sha256, shortKey[..], "Hi There", expected[..31]))
+  expected[31] ^= 1
+  expectFalse(Hmac.verify(.Sha256, shortKey[..], "Hi There", expected[..]))
+  var longKey: [131]u8 = {}
+  for (var i: usize = 0; i < 131; i++) longKey[i] = 0xAA
+  var state = Hmac.new(.Sha512, longKey[..])
+  state.update("Test Using Larger Than Block-Size Key ")
+  state.update("- Hash Key First")
+  var digest = state.finish()
+  var tag: [64]u8 = {
+    0x80, 0xb2, 0x42, 0x63, 0xc7, 0xc1, 0xa3, 0xeb, 0xb7, 0x14, 0x93, 0xc1, 0xdd, 0x7b, 0xe8, 0xb4,
+    0x9b, 0x46, 0xd1, 0xf4, 0x1b, 0x4a, 0xee, 0xc1, 0x12, 0x1b, 0x01, 0x37, 0x83, 0xf8, 0xf3, 0x52,
+    0x6b, 0x56, 0xd0, 0x37, 0xe0, 0x5f, 0x25, 0x98, 0xbd, 0x0f, 0xd2, 0x21, 0x5d, 0x6a, 0x1e, 0x52,
+    0x95, 0xe6, 0x4f, 0x73, 0xf6, 0x3f, 0x0a, 0xec, 0x8b, 0x91, 0x5a, 0x98, 0x5d, 0x78, 0x65, 0x98,
+  }
+  expectEqual(digest.asBytes().len, 64usize)
+  expectTrue(equal(digest.asBytes(), tag[..]))
 }
 
-impl HmacSha384 {
-  /// Creates an HMAC-SHA-384 state from a borrowed key. An empty key is valid.
-  ///
-  /// # Details
-  ///
-  /// Keys longer than 128 bytes are hashed before use. The state does not retain the input borrow.
-  ///
-  /// # Gotchas
-  ///
-  /// If the key exceeds the SHA-384 128-bit bit-length domain, the program traps.
-  pub fn make(key: &[u8]) -> HmacSha384 {
-    let mut pad: [u8; 128] = [
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-    ]
-    let mut index = usize.ZERO
-    if key.length > 128 {
-      let digest = Sha384.hash(key)
-      while index < 48 {
-        pad[index] = digest[index]
-        index = index + usize.ONE
-      }
-    } else {
-      while index < key.length {
-        pad[index] = key[index]
-        index = index + usize.ONE
-      }
-    }
-    index = usize.ZERO
-    while index < 128 {
-      pad[index] = u8.bitXor(pad[index], 0x36)
-      index = index + usize.ONE
-    }
-    let mut inner = Sha384.make()
-    inner.update(&pad)
-    index = usize.ZERO
-    while index < 128 {
-      // Replace the inner pad with the outer pad: 0x36 XOR 0x5C = 0x6A.
-      pad[index] = u8.bitXor(pad[index], 0x6A)
-      index = index + usize.ONE
-    }
-    let mut outer = Sha384.make()
-    outer.update(&pad)
-    return HmacSha384 {inner: move inner, outer: move outer}
+test "std.crypto.hmac SHA3-224 uses its full 144-byte rate" {
+  var expected: [28]u8 = {
+    0x09, 0xd9, 0xd7, 0x4e, 0x7d, 0x76, 0x1c, 0x8f, 0x27, 0xf0, 0x7d, 0x8d, 0x35, 0xf9,
+    0x5b, 0x9d, 0x16, 0x0b, 0x6b, 0x4d, 0x81, 0x75, 0x32, 0x9d, 0xb6, 0x8e, 0xea, 0x6d,
   }
-  /// Adds borrowed bytes to the HMAC-SHA-384 message in order. An empty update has no effect.
-  ///
-  /// # Details
-  ///
-  /// Any segmentation of the same message produces the same tag.
-  ///
-  /// # Gotchas
-  ///
-  /// If the message plus the 128-byte key pad exceeds the 128-bit bit-length domain, the program traps.
-  pub fn update(self: &mut Self, bytes: &[u8]) -> () {
-    return Sha384.update(&mut self.inner, bytes)
-  }
-  /// Consumes the HMAC-SHA-384 state and returns its complete 48-byte authentication tag.
-  pub fn finish(self: Self) -> [u8; 48] {
-    let inner = move self.inner
-    let mut outer = move self.outer
-    let digest = inner.finish()
-    outer.update(&digest)
-    return outer.finish()
-  }
-  /// Returns the complete 48-byte HMAC-SHA-384 tag for a borrowed key and message.
-  ///
-  /// # Details
-  ///
-  /// Empty keys and messages are valid. This operation computes a tag; it does not verify a received tag.
-  ///
-  /// # Gotchas
-  ///
-  /// If the key exceeds the 128-bit bit-length domain, the program traps.
-  /// If the message plus the 128-byte key pad exceeds that domain, the program traps.
-  pub fn authenticate(key: &[u8], message: &[u8]) -> [u8; 48] {
-    let mut state = HmacSha384.make(key)
-    state.update(message)
-    return state.finish()
-  }
+  expectTrue(Hmac.verify(.Sha3_224, "key", "abc", expected[..]))
 }

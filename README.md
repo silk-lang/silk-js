@@ -28,7 +28,7 @@ consumers.
 ## TanStack Highlight
 
 TanStack Highlight does not read TextMate or tree-sitter grammars. A language is a tokenizer that
-returns source ranges, so this package includes a hand-written one that follows the native lexer.
+returns source ranges, so this package includes a hand-written one that follows the compiler's lexer.
 
 ```ts
 import { createHighlighter } from '@tanstack/highlight/core'
